@@ -265,7 +265,11 @@ QtObject {
     property var selectedBookingID: null
     property var selectedBookingIDs: ({})
     // a newer selection (also a Strg-click) supersedes a pending Strg+A (#1696)
-    onSelectedBookingIDsChanged: { isSelectingAllBookings = false; selectAllAfterReload = false }
+    // the selected bookings beyond the loaded rows are read by id (`requestSelectionBookings`)
+    onSelectedBookingIDsChanged: {
+        isSelectingAllBookings = false; selectAllAfterReload = false
+        selectionReadAttempts = 0; Qt.callLater(requestSelectionBookings)
+    }
     onSelectedBookingIDChanged: {
         isSelectingAllBookings = false; selectAllAfterReload = false
         if (stickyBooking !== null && stickyBooking.id !== selectedBookingID) stickyBooking = null
@@ -822,7 +826,8 @@ QtObject {
         ListBalances.reset(p)   // running balances (#577)
         bookings = keepingLingeringRow(p.transactions)
         const sticky = stickyBooking !== null && stickyBooking.id === selectedBookingID
-        if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID))
+        if (selectedBookingID !== null && !sticky && !bookings.some(b => b.id === selectedBookingID)
+                && !(listSource && listSource.keeps(selectedBookingID)))
             // „Neue Umsätze“: no booking selected unasked, auto review would check it
             selectedBookingID = bookings.length && sidebarSelection !== "newBookings" ? bookings[0].id : null
         pruneMultiSelection()
@@ -854,7 +859,7 @@ QtObject {
         for (const b of bookings) visible[b.id] = true
         const kept = {}
         let n = 0
-        for (const k of keys) if (visible[k] || Number(k) === selectedBookingID) { kept[k] = true; n++ }
+        for (const k of keys) if (visible[k] || Number(k) === selectedBookingID || (listSource && listSource.keeps(Number(k)))) { kept[k] = true; n++ }
         if (n !== keys.length) selectedBookingIDs = kept
     }
     /// Re-reads one booking from the vault (independent of the list filter).
@@ -1663,10 +1668,19 @@ QtObject {
     readonly property real incomeThisMonth: selectionFlow ? selectionFlow.income : 0
     readonly property int bookingCountLabel: page ? page.total_count : bookings.length
     readonly property var selectedBooking: bookingByID(selectedBookingID)
+    /// The booking list's own model (BookingListModel), set by BookingStreamView while it pages
+    /// through every booking of the filter (all views but „Neue Umsätze“); null otherwise.
+    /// `booking(id)`, `neighbor(id, delta)`, `idsBetween(a, b)` reach every booking of the list,
+    /// not only the first page in `bookings` (`idsBetween` null: the range is selected later);
+    /// `keeps(id)`: the list still holds it after a reload with the same filter (an edit), so
+    /// the selection stays; `selectionStarted()`: a new selection action drops one still
+    /// waiting for its row.
+    property var listSource: null
     /// The listed booking with this id, or the sticky one (see stickyBooking).
     function bookingByID(id) {
         if (id === null || id === undefined) return null
         return bookings.find(b => b.id === id) || (stickyBooking !== null && stickyBooking.id === id ? stickyBooking : null)
+            || (listSource ? listSource.booking(id) : null)
     }
     readonly property var selectedAccount: sidebarSelection.startsWith("account:") ? (accountsByID[Number(sidebarSelection.slice(8))] || null) : null
 
@@ -1778,8 +1792,14 @@ QtObject {
 
     // MARK: selection / editing
     function selectBooking(id, toggle, extend, fromListClick) {
+        if (listSource) listSource.selectionStarted()
         const list = bookings.map(b => b.id)
-        if (extend && selectedBookingID !== null) {
+        if (extend && selectedBookingID !== null && listSource) {
+            // null: rows in between are not loaded yet; the list selects the whole range
+            // once their ids are there, never a part of it
+            const ids = listSource.idsBetween(selectedBookingID, id)
+            if (ids) { selectedBookingIDs = ids; selectedBookingID = id }
+        } else if (extend && selectedBookingID !== null) {
             const a = list.indexOf(selectedBookingID), b = list.indexOf(id)
             const ids = {}
             for (let i = Math.min(a, b); i <= Math.max(a, b); i++) ids[list[i]] = true
@@ -1787,7 +1807,10 @@ QtObject {
             selectedBookingID = id
         } else if (toggle) {
             const ids = Object.assign({}, selectedBookingIDs)
-            if (ids[id]) { delete ids[id]; selectedBookingIDs = ids; if (selectedBookingID === id) selectedBookingID = list.find(x => ids[x]) ?? null }
+            // the new focus: a remaining booking of the first page, else any remaining one (a range
+            // over unloaded rows keeps its other bookings selected)
+            if (ids[id]) { delete ids[id]; selectedBookingIDs = ids
+                           if (selectedBookingID === id) { const k = Object.keys(ids); selectedBookingID = list.find(x => ids[x]) ?? (k.length ? Number(k[0]) : null) } }
             else { ids[id] = true; selectedBookingIDs = ids; selectedBookingID = id }
         } else {
             const ids = {}; ids[id] = true
@@ -1832,6 +1855,8 @@ QtObject {
     /// so count, sum and every action on the selection cover all of them.
     function selectAllBookings() {
         if (sidebarSelection === "documents") return
+        // a range or row target still waiting must not replace the selection when it arrives
+        if (listSource) listSource.selectionStarted()
         // the previous list may still show while the new one loads: never select its rows,
         // select the new one's as soon as it is published
         if (isReloadingList()) { selectAllAfterReload = true; return }
@@ -1901,6 +1926,12 @@ QtObject {
     /// Moves in the order shown (AppModel+Selection.swift › moveSelection, visibleBookings):
     /// „Neue Umsätze“ groups by account and leaves checked bookings out.
     function moveSelection(delta) {
+        if (listSource) {
+            listSource.selectionStarted()
+            const n = listSource.neighbor(selectedBookingID, delta)
+            if (n !== null) { const ids = {}; ids[n] = true; selectedBookingIDs = ids; selectedBookingID = n }
+            return
+        }
         const list = sidebarSelection === "newBookings" ? newBookingSections().flatMap(s => s.bookings) : bookings
         if (!list.length) return
         const i = list.findIndex(b => b.id === selectedBookingID)
@@ -1921,6 +1952,7 @@ QtObject {
     /// Jump to `day` in the booking stream: that day, or the nearest earlier
     /// day with bookings (the balance of a quiet day comes from there).
     function jumpToDay(day) {
+        if (listSource) { scrollToDay(day); return }
         const scroll = () => {
             const target = dayGroups.find(g => g.date <= day) || dayGroups[dayGroups.length - 1]
             if (target) scrollToDay(target.date)
@@ -2022,7 +2054,46 @@ QtObject {
         }
         return null
     }
-    readonly property var selectedBookings: bookings.filter(b => !!selectedBookingIDs[b.id])
+    /// Selected bookings beyond the loaded rows (a range over unloaded pages), read by id from the
+    /// list model (`listSource.requestBookings`); dropped when the list reloads (an edit).
+    property var selectionExtra: ({})
+    /// Every selected booking known so far: the loaded rows, the sticky one and `selectionExtra`.
+    readonly property var selectedBookings: {
+        const byId = {}
+        for (const b of bookings) if (selectedBookingIDs[b.id]) byId[b.id] = b
+        if (stickyBooking !== null && selectedBookingIDs[stickyBooking.id]) byId[stickyBooking.id] = stickyBooking
+        for (const k in selectionExtra) if (selectedBookingIDs[k] && !byId[k]) byId[k] = selectionExtra[k]
+        return Object.keys(byId).map(k => byId[k])
+    }
+    readonly property int selectedCount: Object.keys(selectedBookingIDs).length
+    /// All selected bookings are read: sums, category and tags cover the whole selection.
+    readonly property bool selectionComplete: selectedBookings.length >= selectedCount
+    onBookingsChanged: { selectionExtra = ({}); Qt.callLater(requestSelectionBookings) }
+    /// Reads the selected bookings that no loaded row holds (once per change of the selection).
+    function requestSelectionBookings() {
+        if (!listSource || !listSource.requestBookings || selectedCount < 2) {
+            if (Object.keys(selectionExtra).length) selectionExtra = ({})
+            return
+        }
+        const have = {}
+        for (const b of selectedBookings) have[b.id] = true
+        const missing = Object.keys(selectedBookingIDs).filter(k => !have[k]).map(Number)
+        if (missing.length) listSource.requestBookings(missing)
+    }
+    /// A read that failed is tried again a few times; the selection stays incomplete meanwhile
+    /// (`selectionComplete`), so nothing acts on a part of it.
+    property int selectionReadAttempts: 0
+    property Timer selectionReadTimer: Timer { interval: 600; onTriggered: model.requestSelectionBookings() }
+    function addSelectionBookings(r) {
+        if (r.failed) {
+            if (selectionReadAttempts < 3) { selectionReadAttempts++; selectionReadTimer.restart() }
+            else toast = qsTr("Die Auswahl konnte nicht vollständig gelesen werden.")
+        }
+        const list = r.bookings
+        const x = Object.assign({}, selectionExtra)
+        for (const b of list) if (selectedBookingIDs[b.id]) x[b.id] = b
+        selectionExtra = x
+    }
     readonly property bool isMultiSelection: Object.keys(selectedBookingIDs).length > 1
     readonly property var flowLabels: ({ Consumption: qsTr("Konsum"), Income: qsTr("Einnahme"), Investment: qsTr("Investment"),
                                          Perk: qsTr("Perk"), Transfer: qsTr("Umbuchung"), Loan: qsTr("Darlehen") })
