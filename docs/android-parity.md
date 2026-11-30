@@ -62,8 +62,11 @@ Tresordatei wird nie überschrieben.
 `AppViewModel` — wie `ownVault` im Apple-Client. `lock()` und das Ende des ViewModels schließen ihn,
 der Hintergrundwechsel nicht; eine zweite Übernahme (Import nach dem Entsperren) schließt den
 vorherigen Handle. Damit sind `applyRules`, `saveRule`, `previewRule` und seitenweises
-`listTransactions` am Kern erreichbar — die Regel-Anwendung im Client ist bis zum Umbau der
-Aufrufstellen noch die Kotlin-Fassung aus #1867. Weil der Handle offen bleibt, läuft vor dem
+`listTransactions` am Kern erreichbar — und seit Teil 2 auch `save_rule`, `apply_rules`,
+`apply_rule`, `preview_rule` und `delete_rule` in den Typen des Kerns (`CoreRule`, kein
+Kotlin-Nachbau). Die Oberfläche ruft sie noch nicht: der Regel-Editor arbeitet weiter mit dem
+Kotlin-`Rule` und dessen Matcher (#1867), bis er auf den Kerntyp umgestellt ist. Weil der Handle
+offen bleibt, läuft vor dem
 Datei-Export ein `Vault::checkpoint()`: ohne ihn fehlten der Kopie die Frames, die noch im WAL
 stehen. Der Schlüssel bleibt damit so lange im Speicher wie die Sitzung — `Zeroizing` wischt beim
 Schließen, `mlock` gibt es nicht.
