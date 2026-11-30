@@ -69,6 +69,8 @@ impl Vault {
         crate::crypto::merge_attached(&tx, &acc_map)?;
         crate::security_transactions::merge_attached(&tx, &acc_map)?;
         crate::depot_values::merge_attached(&tx, &acc_map)?;
+        // kind, owner, original amount (#2164) – after the values a new kind recomputes
+        st.groups_updated += crate::sync_merge::merge_kind_owner_amount(&tx, &acc_map)?;
         crate::planned::merge_attached(&tx, &acc_map)?;
         crate::asset_classification::store::merge_attached(&tx)?;
         crate::mandates::merge_attached(&tx, &acc_map)?;

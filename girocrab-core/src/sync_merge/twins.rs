@@ -195,9 +195,13 @@ pub(crate) fn adopt_on_merge(
 /// `connection_id`, or none) is a twin of. A depot, identified by its number,
 /// may be on another login of the same connector.
 fn bank_twin(conn: &Connection, mm: &Ident, connection_id: Option<i64>) -> CoreResult<Option<i64>> {
+    // A twin without IBAN folded unlinked or from another login was matched
+    // as a depot; folded, it follows its bank depot's kind (#2164), so it
+    // still counts as one here. A live account has to be a depot.
+    let depot = mm.kind == "brokerage" || mm.iban.is_empty() && is_folded(conn, mm.id)?;
     // unlinked: any login, by IBAN; a depot by number, name and bank, if unambiguous
     let unlinked_depot = connection_id.is_none() && mm.iban.is_empty();
-    if unlinked_depot && (mm.kind != "brokerage" || mm.number.is_empty()) {
+    if unlinked_depot && (!depot || mm.number.is_empty()) {
         return Ok(None);
     }
     let banks: Vec<Ident> = conn
@@ -205,14 +209,14 @@ fn bank_twin(conn: &Connection, mm: &Ident, connection_id: Option<i64>) -> CoreR
             "SELECT {IDENT_COLUMNS} FROM main.accounts
               WHERE connection_id IS NOT NULL
                 AND (?1 IS NULL OR connection_id = ?1
-                     OR (?2 = 'brokerage' AND connection_id IN (
+                     OR (?2 AND connection_id IN (
                             SELECT b.id FROM main.bank_connections b
                               JOIN main.bank_connections m ON m.connector = b.connector
                              WHERE m.id = ?1 AND b.deleted_ms IS NULL)))
                 AND external_ref NOT LIKE 'moneymoney-db:%' AND deleted_ms IS NULL
               ORDER BY id"
         ))?
-        .query_map(params![connection_id, mm.kind], ident)?
+        .query_map(params![connection_id, depot], ident)?
         .collect::<Result<_, _>>()?;
     if let Some(id) = switched_depot_twin(conn, mm, &banks)? {
         return Ok(Some(id));
@@ -251,16 +255,22 @@ fn bank_twin(conn: &Connection, mm: &Ident, connection_id: Option<i64>) -> CoreR
 /// REST `1234567`, FinTS `123456700`) and that `twin_score` accepts: most
 /// bookings shared or, for an empty depot, the same name. The name is not
 /// required otherwise; the two ways may name the depot differently.
+///
+/// A depot folded already follows its bank depot's kind
+/// (`Vault::apply_account_kind`, #2164): for such a twin the kinds are
+/// compared, not required to be a depot's. A live account still has to be a
+/// depot (the switch marks every account of the login).
 fn switched_depot_twin(conn: &Connection, mm: &Ident, banks: &[Ident]) -> CoreResult<Option<i64>> {
-    if mm.kind != "brokerage" || !mm.iban.is_empty() || mm.number.is_empty() {
+    if !mm.iban.is_empty() || mm.number.is_empty() {
         return Ok(None);
     }
-    let marked: bool = conn.query_row(
-        "SELECT IFNULL(external_ref LIKE ?2 || '%', 0) FROM main.accounts WHERE id = ?1",
+    let (marked, folded): (bool, bool) = conn.query_row(
+        "SELECT IFNULL(external_ref LIKE ?2 || '%', 0), deleted_ms IS NOT NULL
+           FROM main.accounts WHERE id = ?1",
         params![mm.id, crate::vault::connections::SWITCH_MARK],
-        |r| r.get(0),
+        |r| Ok((r.get(0)?, r.get(1)?)),
     )?;
-    if !marked {
+    if !marked || (mm.kind != "brokerage" && !folded) {
         return Ok(None);
     }
     let mut found = Vec::new();
@@ -277,6 +287,33 @@ fn switched_depot_twin(conn: &Connection, mm: &Ident, banks: &[Ident]) -> CoreRe
         [only] => Some(*only),
         _ => None,
     })
+}
+
+/// Whether account `id` is a deleted row (a folded twin, when it is one).
+fn is_folded(conn: &Connection, id: i64) -> CoreResult<bool> {
+    Ok(conn.query_row(
+        "SELECT deleted_ms IS NOT NULL FROM main.accounts WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?)
+}
+
+/// The MoneyMoney twins folded into the live account `bank` (deleted rows).
+pub(crate) fn folded_twins_of(conn: &Connection, bank: i64) -> CoreResult<Vec<i64>> {
+    let ids: Vec<i64> = conn
+        .prepare(
+            "SELECT id FROM main.accounts
+              WHERE deleted_ms IS NOT NULL AND external_ref LIKE 'moneymoney-db:%'",
+        )?
+        .query_map([], |r| r.get(0))?
+        .collect::<Result<_, _>>()?;
+    let mut twins = Vec::new();
+    for id in ids {
+        if folded_into(conn, id)? == Some(bank) {
+            twins.push(id);
+        }
+    }
+    Ok(twins)
 }
 
 /// Import: the account a MoneyMoney key found is a folded twin (deleted,
@@ -453,6 +490,9 @@ fn fold_inner(conn: &Connection, twin: i64, bank: i64) -> CoreResult<()> {
     // and its archive state with the #998 mark, by the merge's rule (#1691)
     crate::user_groups::pass_archive_on(conn, twin, bank)?;
     super::soft_delete_account(conn, twin)?;
+    // and its kind, owner and original loan amount, the same way (#2164);
+    // after the twin is gone, so a new kind revalues the bank account alone
+    super::accounts::pass_kind_owner_amount_on(conn, twin, bank)?;
     Ok(())
 }
 

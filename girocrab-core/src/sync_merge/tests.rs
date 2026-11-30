@@ -4886,6 +4886,236 @@ fn bank_label_of_a_twin_goes_with_the_fold() {
     );
 }
 
+/// Kind, owner and whether both carry a stamp, of account `id`.
+fn kind_owner(v: &Vault, id: i64) -> String {
+    text(
+        v,
+        &format!(
+            "SELECT kind || ':' || owner || ':' || (kind_ms > 0 AND owner_ms > 0)
+               FROM accounts WHERE id = {id}"
+        ),
+    )
+}
+
+/// #2164 review: a kind and owner picked on a twin that is still live go with
+/// it when it is folded, like its note.
+#[test]
+fn kind_and_owner_of_a_twin_go_with_the_fold() {
+    let dir = temp_dir("twin-kind-fold");
+    let a = open(&dir, "a.db");
+    let ca = comdirect(&a);
+    let twin = giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    a.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    a.set_account_owner(twin, "Anna".into()).unwrap();
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        n(
+            &a,
+            &format!("SELECT deleted_ms IS NOT NULL FROM accounts WHERE id = {twin}")
+        ),
+        1,
+        "the twin is folded"
+    );
+    assert_eq!(kind_owner(&a, bank), "savings:Anna:1");
+}
+
+/// #2164 review: a kind and owner set on the twin by a device that hadn't
+/// folded it yet reach the bank account the twin was folded into here; a newer
+/// edit on the bank account stays.
+#[test]
+fn kind_and_owner_on_an_already_folded_twin_reach_the_bank_account() {
+    let dir = temp_dir("twin-kind");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    a.set_account_owner(bank, "Ben".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(
+            &a,
+            &format!("SELECT kind || ':' || owner FROM accounts WHERE id = {bank}")
+        ),
+        "savings:Ben"
+    );
+}
+
+/// #2164 review: without an IBAN a twin matches its bank account by kind and
+/// number. After the bank account's kind changed, a later edit of the folded
+/// twin from a device that hadn't folded it yet still reaches it.
+#[test]
+fn an_edit_on_a_folded_twin_reaches_the_bank_account_after_a_kind_change() {
+    let dir = temp_dir("twin-kind-twice");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    let ca = comdirect(&a);
+    let cb = comdirect(&b);
+    giro(&a, ca, MM_GIRO, &["mm-1", "mm-2"]);
+    let bank = giro(&a, ca, "API1", &["mm-1", "mm-2", "b1"]);
+    let twin = giro(&b, cb, MM_GIRO, &["mm-1", "mm-2"]);
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1, iban = ''");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    assert_eq!(
+        text(&a, &format!("SELECT iban FROM accounts WHERE id = {bank}")),
+        "",
+        "matched without an IBAN"
+    );
+    // first merge: B's kind reaches the bank account
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+        "savings"
+    );
+    // second merge: a newer owner from B still finds it
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+        "Anna"
+    );
+}
+
+/// #2164 review: a depot „Abrufweg umstellen“ marked matches its bank depot by
+/// the mark and the number with or without the sub-account `00`. After the
+/// kind changed away from a depot, a later edit of the folded depot from a
+/// device that hadn't folded it yet still reaches the bank account.
+#[test]
+fn an_edit_on_a_folded_switched_depot_reaches_the_bank_account_after_a_kind_change() {
+    let dir = temp_dir("twin-switched-kind");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    switched_depot_pair(&a, "102211000");
+    let cb = comdirect(&b);
+    exec(&b, "INSERT INTO account_groups(id, name) VALUES (1, 'G')");
+    b.db()
+        .unwrap()
+        .execute(
+            "INSERT INTO accounts(connection_id, group_id, external_ref, name, account_number, currency, kind)
+             VALUES (?1, 1, 'moneymoney-db:switch:E5AA', 'Depot', '1022110', 'EUR', 'brokerage')",
+            params![cb],
+        )
+        .unwrap();
+    let twin = b.db().unwrap().last_insert_rowid();
+    for v in [&a, &b] {
+        exec(v, "UPDATE bank_connections SET created_ms = 1");
+        exec(v, "UPDATE accounts SET created_ms = 1");
+    }
+    drop(a);
+    let a = open(&dir, "a.db");
+    let bank = n(
+        &a,
+        "SELECT id FROM accounts WHERE external_ref = '102211000-Depot' AND deleted_ms IS NULL",
+    );
+    // first merge: B's kind reaches the bank depot
+    b.set_account_kind(twin, crate::models::AccountKind::Savings)
+        .unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+        "savings"
+    );
+    // second merge: a newer owner from B still finds it
+    std::thread::sleep(std::time::Duration::from_millis(5));
+    b.set_account_owner(twin, "Anna".into()).unwrap();
+    merge(&a, &b);
+    assert_eq!(
+        text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+        "Anna"
+    );
+}
+
+/// #2164 review: a depot twin without an IBAN folded unlinked or from another
+/// login of the same bank matches its bank depot only as a depot. After the
+/// kind changed away from a depot, a later edit of the folded twin from a
+/// device that hadn't folded it yet still reaches the bank depot.
+#[test]
+fn an_edit_on_an_unlinked_or_other_login_depot_twin_reaches_the_bank_after_a_kind_change() {
+    for unlinked in [true, false] {
+        let dir = temp_dir(if unlinked {
+            "twin-kind-unlinked"
+        } else {
+            "twin-kind-login"
+        });
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        let mut twin = 0;
+        for (v, is_a) in [(&a, true), (&b, false)] {
+            exec(v, "INSERT INTO account_groups(id, name) VALUES (1, 'G')");
+            let bank = ffb_login(v, "login-a");
+            let other = ffb_login(v, "login-b");
+            if is_a {
+                depot(v, bank, "ffb:depot:1000000001", "FFB Fondsdepot");
+                exec(
+                    v,
+                    "UPDATE accounts SET bank_name = 'FFB (FIL Fondsbank)' WHERE external_ref LIKE 'ffb:%'",
+                );
+            }
+            v.db()
+                .unwrap()
+                .execute(
+                    "INSERT INTO accounts(connection_id, group_id, external_ref, name, bank_name, account_number, currency, kind)
+                     VALUES (?1, 1, 'moneymoney-db:22:4de55d4e', 'FFB-Fondsdepot', 'FIL Fondsbank GmbH', '1000000001', 'EUR', 'brokerage')",
+                    [if unlinked { None } else { Some(other) }],
+                )
+                .unwrap();
+            if !is_a {
+                twin = v.db().unwrap().last_insert_rowid();
+            }
+            exec(v, "UPDATE bank_connections SET created_ms = 1");
+            exec(v, "UPDATE accounts SET created_ms = 1");
+        }
+        drop(a);
+        let a = open(&dir, "a.db");
+        assert_eq!(
+            live_refs(&a),
+            "ffb:depot:1000000001",
+            "folded, unlinked {unlinked}"
+        );
+        let bank = n(
+            &a,
+            "SELECT id FROM accounts WHERE external_ref = 'ffb:depot:1000000001'",
+        );
+        // first merge: B's kind reaches the bank depot
+        b.set_account_kind(twin, crate::models::AccountKind::Savings)
+            .unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT kind FROM accounts WHERE id = {bank}")),
+            "savings",
+            "unlinked {unlinked}"
+        );
+        // second merge: a newer owner from B still finds it
+        std::thread::sleep(std::time::Duration::from_millis(5));
+        b.set_account_owner(twin, "Anna".into()).unwrap();
+        merge(&a, &b);
+        assert_eq!(
+            text(&a, &format!("SELECT owner FROM accounts WHERE id = {bank}")),
+            "Anna",
+            "unlinked {unlinked}"
+        );
+    }
+}
+
 /// Archive time, stamp and #998 mark of account `id` as `unix:ms:unknown`
 /// (`-` = active).
 fn archive_state(v: &Vault, id: i64) -> String {

@@ -1305,7 +1305,7 @@ pub(crate) fn store_fetch(
                         let keep = data.balances_unknown.contains(&acc.external_ref)
                             || !data.balances_reported.contains(&acc.external_ref)
                                 && acc.balance_cents == 0
-                                && acc.kind == AccountKind::CreditCard
+                                && kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
                                 && tx.query_row(
                                     "SELECT balance_cents FROM accounts WHERE id = ?1",
                                     [id],
@@ -1324,7 +1324,8 @@ pub(crate) fn store_fetch(
                         }
                     }
                     // Bank name / owner learned later (e.g. "C24" instead of the
-                    // generic "Bank per PSD2"); never overwrite what is set.
+                    // generic "Bank per PSD2"); never overwrite what is set, nor
+                    // an owner the user cleared (owner_ms > 0, #2164).
                     if bank_name != generic_bank_name {
                         tx.execute(
                             "UPDATE accounts SET bank_name = ?1 WHERE id = ?2 AND bank_name IN (?3, '')",
@@ -1333,7 +1334,7 @@ pub(crate) fn store_fetch(
                     }
                     if !acc.owner.is_empty() {
                         tx.execute(
-                            "UPDATE accounts SET owner = ?1 WHERE id = ?2 AND IFNULL(owner, '') = ''",
+                            "UPDATE accounts SET owner = ?1 WHERE id = ?2 AND IFNULL(owner, '') = '' AND owner_ms = 0",
                             params![acc.owner, id],
                         )?;
                     }
@@ -1371,8 +1372,9 @@ pub(crate) fn store_fetch(
                         let (group, sym, order) = group_for(acc.kind);
                         let gid = Vault::ensure_group(&tx, group, sym, order)?;
                         let changed = tx.execute(
-                            // a symbol the user picked (symbol_ms > 0) stays
-                            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3 WHERE id = ?4 AND kind <> ?1 AND NOT (?1 = 'savings' AND kind IN ('time_deposit', 'building_savings'))",
+                            // a symbol the user picked (symbol_ms > 0) stays, and so
+                            // does a kind the user picked (kind_ms > 0, #2164)
+                            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3 WHERE id = ?4 AND kind <> ?1 AND kind_ms = 0 AND NOT (?1 = 'savings' AND kind IN ('time_deposit', 'building_savings'))",
                             params![acc.kind.as_str(), acc.kind.sf_symbol(), gid, id],
                         )?;
                         if changed > 0 {
@@ -1485,7 +1487,7 @@ pub(crate) fn store_fetch(
                 if stored != 0 {
                     continue;
                 }
-                let is_card = acc.kind == AccountKind::CreditCard
+                let is_card = kept_kind(&tx, id, acc.kind)? == AccountKind::CreditCard
                     || is_amex_name(&acc.name)
                     || is_amex_name(bank_name.as_str());
                 if !is_card {
@@ -2061,9 +2063,17 @@ pub(crate) fn store_fetch(
                 )?;
             }
         }
-        for acc in data.accounts.iter().filter(|a| a.kind == AccountKind::Loan) {
+        // by the kind the account now has: a kind the user picked stays (#2164)
+        for acc in &data.accounts {
             if let Some(id) = account_ids.get(&acc.external_ref) {
-                Vault::derive_initial_balance(&tx, *id)?;
+                let loan: bool = tx.query_row(
+                    "SELECT kind = 'loan' FROM accounts WHERE id = ?1",
+                    [*id],
+                    |r| r.get(0),
+                )?;
+                if loan {
+                    Vault::derive_initial_balance(&tx, *id)?;
+                }
             }
         }
         // Value history of depots (#578), after every balance update above: what this fetch
@@ -3898,13 +3908,16 @@ fn adopt_unlinked(
             "UPDATE accounts SET connection_id = ?1, external_ref = ?2 WHERE id = ?3",
             params![connection_id, acc.external_ref, id],
         )?;
-        let stored: String =
-            tx.query_row("SELECT kind FROM accounts WHERE id = ?1", [id], |r| {
-                r.get(0)
-            })?;
-        // like in the update of linked accounts in `store_fetch`
-        let kept = acc.kind == AccountKind::Savings
-            && matches!(stored.as_str(), "time_deposit" | "building_savings");
+        let (stored, picked): (String, bool) = tx.query_row(
+            "SELECT kind, kind_ms > 0 FROM accounts WHERE id = ?1",
+            [id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )?;
+        // like in the update of linked accounts in `store_fetch`: a kind the
+        // user picked stays (#2164)
+        let kept = picked
+            || (acc.kind == AccountKind::Savings
+                && matches!(stored.as_str(), "time_deposit" | "building_savings"));
         if !kept && stored != acc.kind.as_str() {
             let (group, sym, order) = group_for(acc.kind);
             let gid = Vault::ensure_group(tx, group, sym, order)?;
@@ -3919,6 +3932,21 @@ fn adopt_unlinked(
         }
     }
     Ok(found)
+}
+
+/// The kind a fetched account has after the fetch: the one picked in the app
+/// (`kind_ms > 0`, kept by the fetch, #2164), otherwise the one the bank reports.
+fn kept_kind(
+    conn: &rusqlite::Connection,
+    id: i64,
+    fetched: AccountKind,
+) -> CoreResult<AccountKind> {
+    let picked: Option<String> = conn.query_row(
+        "SELECT CASE WHEN kind_ms > 0 THEN kind END FROM accounts WHERE id = ?1",
+        [id],
+        |r| r.get(0),
+    )?;
+    Ok(picked.map_or(fetched, |k| AccountKind::from_str(k.as_str())))
 }
 
 fn is_amex_name(s: &str) -> bool {

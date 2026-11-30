@@ -3889,12 +3889,39 @@ impl ImportCtx<'_> {
         r: &AccountRows,
     ) -> CoreResult<()> {
         let conn = self.conn;
-        let (group, sym, order) = group_for(kind);
-        let gid = Vault::ensure_group(conn, group, sym, order)?;
-        conn.execute(
-            "UPDATE accounts SET kind = ?1, sf_symbol = CASE WHEN symbol_ms > 0 THEN sf_symbol ELSE ?2 END, group_id = ?3, balance_cents = ?4, balance_date = ?5 WHERE id = ?6",
-            params![kind.as_str(), kind.sf_symbol(), gid, r.balance_cents, r.balance_date, account_id],
+        // a kind the user picked (kind_ms > 0) stays, with its section (#2164):
+        // only an import that sets the kind needs the section of MoneyMoney's
+        let picked: bool = conn.query_row(
+            "SELECT kind_ms > 0 FROM accounts WHERE id = ?1",
+            [account_id],
+            |r| r.get(0),
         )?;
+        let gid = if picked {
+            None
+        } else {
+            let (group, sym, order) = group_for(kind);
+            Some(Vault::ensure_group(conn, group, sym, order)?)
+        };
+        conn.execute(
+            "UPDATE accounts SET kind = CASE WHEN kind_ms > 0 THEN kind ELSE ?1 END,
+                    sf_symbol = CASE WHEN symbol_ms > 0 OR kind_ms > 0 THEN sf_symbol ELSE ?2 END,
+                    group_id = IFNULL(?3, group_id),
+                    balance_cents = ?4, balance_date = ?5 WHERE id = ?6",
+            params![
+                kind.as_str(),
+                kind.sf_symbol(),
+                gid,
+                r.balance_cents,
+                r.balance_date,
+                account_id
+            ],
+        )?;
+        // the follow-up steps go by the kind the account now has
+        let kind = AccountKind::from_str(&conn.query_row(
+            "SELECT kind FROM accounts WHERE id = ?1",
+            [account_id],
+            |r| r.get::<_, String>(0),
+        )?);
         if kind == AccountKind::Loan {
             Vault::derive_initial_balance(conn, account_id)?;
         }
