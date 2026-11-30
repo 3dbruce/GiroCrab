@@ -1049,6 +1049,58 @@ pub(crate) fn categories_named(
     Ok(out)
 }
 
+/// Category paths of the file that differ from another only in case, every
+/// spelling in file order (#2133). `find_or_create_category` compares names
+/// ignoring case, so their bookings would land in one category. Only the
+/// first level that differs is listed. (Categories with the very same name
+/// can't be told apart in an export at all.)
+fn case_variant_paths(rows: &[MmRow]) -> Vec<String> {
+    // One node per level, found by its parent and its name in lower case like in
+    // `find_or_create_category`. It keeps only the spellings of its own name, so a
+    // path costs one entry per level however deep it is. Node 0 is the root.
+    let mut nodes: Vec<(usize, Vec<String>)> = vec![(0, Vec::new())];
+    let mut index: HashMap<(usize, String), usize> = HashMap::new();
+    for r in rows {
+        let mut parent = 0;
+        for part in r.category_path() {
+            let name = part.trim();
+            let next = nodes.len();
+            let node = *index.entry((parent, name.to_lowercase())).or_insert(next);
+            if node == next {
+                nodes.push((parent, Vec::new()));
+            }
+            let spellings = &mut nodes[node].1;
+            if !spellings.iter().any(|s| s == name) {
+                spellings.push(name.to_string());
+            }
+            parent = node;
+        }
+    }
+    // A parent comes before its children, so one pass in file order knows
+    // whether a level above already differs (that one is listed instead).
+    let mut above = vec![false; nodes.len()];
+    let mut out = Vec::new();
+    for (n, (parent, spellings)) in nodes.iter().enumerate().skip(1) {
+        above[n] = above[*parent] || nodes[*parent].1.len() > 1;
+        if above[n] || spellings.len() < 2 {
+            continue;
+        }
+        let mut path = Vec::new();
+        let mut p = *parent;
+        while p != 0 {
+            path.push(nodes[p].1[0].as_str());
+            p = nodes[p].0;
+        }
+        path.reverse();
+        for s in spellings {
+            path.push(s.as_str());
+            out.push(path.join(" › "));
+            path.pop();
+        }
+    }
+    out
+}
+
 pub(crate) fn find_or_create_category(
     conn: &Connection,
     path: &[String],
@@ -1998,6 +2050,15 @@ impl Vault {
         preserve_notes: bool,
     ) -> Result<MoneyMoneyImportResult, CoreError> {
         let rows = parse_export(&data)?;
+        if preserve_categories {
+            let variants = case_variant_paths(&rows);
+            if !variants.is_empty() {
+                return Err(CoreError::invalid(trf(
+                    "Nicht eindeutige Kategorien: {0}. In der Datei unterscheiden sie sich nur in der Groß- und Kleinschreibung und kämen in dieselbe Kategorie. Benennen Sie sie in dem Programm, aus dem die Datei stammt, eindeutig um, oder übernehmen Sie die Kategorien nicht. Es wurde nichts importiert.",
+                    &[&variants.join(", ")],
+                )));
+            }
+        }
         let db = self.db()?;
         let tx = db.unchecked_transaction()?;
         let st = run(
@@ -3608,5 +3669,91 @@ Kartenzahlung;01.01.2030;;-5,00;Bäcker;;;Brötchen;Kartenzahlung;123456;Pocket;
         assert_eq!(imported.imported, 2);
         assert_eq!(imported.categories_created, 0);
         assert_eq!(v.list_categories(None, None).unwrap().len(), 2);
+    }
+
+    /// Categories of the file that differ only in case would land in one
+    /// category: with categories the import refuses them before the first
+    /// write and lists the first level that differs; without them it goes
+    /// through (#2133).
+    #[test]
+    fn case_variants_in_the_file_stop_the_import_with_categories() {
+        let (_dir, v) = vault();
+        let row = |date: &str, category: &str, cents: &str| {
+            format!(
+                "\"{date}\";\"{date}\";\"{category}\";\"Markt\";\"Einkauf\";\"\";\"\";\"{cents}\";\"EUR\";\"\"\n"
+            )
+        };
+        let header = CSV.lines().next().unwrap();
+        let csv = format!(
+            "{header}\n{}{}{}{}",
+            row("01.03.2026", "Haushalt\\Supermarkt", "-10,00"),
+            row("02.03.2026", "Haushalt\\Supermarkt", "-11,00"),
+            row("03.03.2026", "haushalt\\Supermarkt", "-12,00"),
+            row("04.03.2026", "Freizeit\\Sport", "-13,00"),
+        );
+        let err = v
+            .import_moneymoney_data(
+                csv.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                true,
+                true,
+            )
+            .unwrap_err();
+        assert!(matches!(err, CoreError::InvalidInput { .. }), "{err:?}");
+        assert!(
+            err.to_string().contains("Kategorien: Haushalt, haushalt. "),
+            "{err}"
+        );
+        assert!(v.list_categories(None, None).unwrap().is_empty());
+        assert!(v.list_accounts().unwrap().is_empty());
+
+        let imported = v
+            .import_moneymoney_data(
+                csv.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                false,
+                true,
+            )
+            .unwrap();
+        assert_eq!(imported.imported, 4);
+        assert_eq!(imported.categories_created, 0);
+    }
+
+    /// A difference further down names the path up to that level; below a level
+    /// that already differs, nothing more is listed (#2133).
+    #[test]
+    fn case_variants_name_the_first_level_that_differs() {
+        let (_dir, v) = vault();
+        let row = |date: &str, category: &str| {
+            format!(
+                "\"{date}\";\"{date}\";\"{category}\";\"Markt\";\"Einkauf\";\"\";\"\";\"-1,00\";\"EUR\";\"\"\n"
+            )
+        };
+        let header = CSV.lines().next().unwrap();
+        let csv = format!(
+            "{header}\n{}{}{}{}",
+            row("01.03.2026", "Haushalt\\Supermarkt"),
+            row("02.03.2026", "Haushalt\\supermarkt"),
+            row("03.03.2026", "Freizeit\\Sport"),
+            row("04.03.2026", "freizeit\\sport"),
+        );
+        let err = v
+            .import_moneymoney_data(
+                csv.as_bytes().to_vec(),
+                "Export.csv".into(),
+                None,
+                true,
+                true,
+            )
+            .unwrap_err();
+        assert!(
+            err.to_string().contains(
+                "Kategorien: Haushalt › Supermarkt, Haushalt › supermarkt, Freizeit, freizeit. "
+            ),
+            "{err}"
+        );
+        assert!(v.list_categories(None, None).unwrap().is_empty());
     }
 }
