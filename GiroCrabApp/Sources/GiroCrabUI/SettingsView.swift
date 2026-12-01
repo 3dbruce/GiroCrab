@@ -411,11 +411,16 @@ struct LogoSettingsSection: View {
                 Text("DuckDuckGo").tag("duckduckgo")
                 Text("Google").tag("google")
             }
+            Toggle("Logos in der Depotansicht", isOn: Binding(
+                get: { model.settings.first { $0.key == "logos.positions" }?.value != "0" },
+                set: { model.saveSettingInBackground("logos.positions", $0 ? "1" : "0") }
+            ))
+            .disabled(!model.onlineLogos)
             Button("Logo-Cache leeren") { model.clearLogoCache() }
         } header: {
             Text("Logos").appSectionHeader()
         } footer: {
-            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen sowie für Banken und Broker in der Seitenleiste und bei den Bankzugängen geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
+            Text("Ohne Anbieter zeigt GiroCrab mitgelieferte Markenzeichen, sonst Monogramme und Symbole. Mit Anbieter werden Logos für Händler in Buchungen, für Banken und Broker in der Seitenleiste und bei den Bankzugängen sowie für Wertpapierpositionen in der Depotansicht (abschaltbar) geladen und verschlüsselt im Tresor zwischengespeichert. Übertragen wird nur die Website-Domain (z. B. lidl.de) – keine Beträge, keine Kontodaten. Wer Händler-Logos schon eingeschaltet hat, sieht damit auch die Logos der Banken.")
                 .appFont(.footnote)
                 .foregroundStyle(.secondary)
                 .leadingFooter()
