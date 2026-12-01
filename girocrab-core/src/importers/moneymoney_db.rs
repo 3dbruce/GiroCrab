@@ -902,6 +902,11 @@ fn suggest_kind(a: &SrcAccount, bank: Option<&SrcBank>) -> AccountKind {
         AccountKind::Cash
     } else if has_any(&name, &["depot", "wertpapier"]) {
         AccountKind::Brokerage
+    } else if is_easybank_de_account(&a.bic, &a.iban, &a.bankcode)
+        || bank.is_some_and(|b| is_easybank_de_account("", "", &b.bankcode))
+    {
+        // the German easybank issues cards, whatever the account is called (#2256)
+        AccountKind::CreditCard
     } else {
         AccountKind::Checking
     }

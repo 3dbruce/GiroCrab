@@ -7358,7 +7358,8 @@ fn german_bank_code_is_not_matched_to_a_foreign_psd2_bank() {
 /// same IBAN: the bank code may be in the accounts' IBAN only (#2256).
 #[test]
 fn german_easybank_card_is_recognised_by_its_iban() {
-    for bankcode in ["", "BARCDEHA"] {
+    // the portal may report the card without its IBAN: then the kind has to match
+    for (bankcode, fetched_iban) in [("", "DE36201306001234567890"), ("BARCDEHA", "")] {
         let v = vault();
         let path = fake_db_with(
             false,
@@ -7383,6 +7384,12 @@ fn german_easybank_card_is_recognised_by_its_iban() {
                 .collect();
             assert_eq!(keys, ["easybank"], "bank {id}, code {bankcode:?}");
         }
+        // a card although neither its name nor the bank's says so
+        for account in &p.accounts {
+            if [30, 31].contains(&account.mm_id) {
+                assert_eq!(account.suggested_kind, AccountKind::CreditCard);
+            }
+        }
         // only the new card is connected: its first fetch takes that one over
         let mut o = options_from(&p, true);
         o.bank_choices = vec![MoneyMoneyDbBankChoice {
@@ -7403,7 +7410,7 @@ fn german_easybank_card_is_recognised_by_its_iban() {
             &db,
             connection,
             "card:2222",
-            "DE36201306001234567890",
+            fetched_iban,
             "2222",
             "EUR",
             AccountKind::CreditCard,
