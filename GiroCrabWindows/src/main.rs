@@ -1205,15 +1205,6 @@ impl sync_flow::Ui for DialogBridge {
 /// PayPal's API signature lives in the vault's encrypted settings (`paypal.api_*`, per login
 /// `paypal.api_*.conn.<id>`, #1846).
 impl sync_flow::SignatureStore for Vault {
-    fn stored_keys(&self) -> Result<Vec<String>, String> {
-        let settings = self.list_settings().map_err(|e| e.to_string())?;
-        Ok(settings
-            .into_iter()
-            .filter(|s| s.has_value)
-            .map(|s| s.key)
-            .collect())
-    }
-
     fn store(&self, key: &str, value: &str) -> Result<(), String> {
         // No `e.to_string()`: nothing near the value goes into the error text.
         self.set_setting(key.to_string(), value.to_string())
@@ -1563,15 +1554,15 @@ fn add_bank(
             .map_err(e)?,
         (_, Some(kind)) => {
             if kind == ConnectorKind::PayPal {
-                // the logins already set up keep their credentials (#1846)
-                let logins: Vec<i64> = vault
+                // the logins that fetched before keep their credentials (#1846)
+                let fetched: Vec<i64> = vault
                     .list_bank_connections()
                     .map_err(e)?
                     .into_iter()
-                    .filter(|c| c.connector == kind)
+                    .filter(|c| c.connector == kind && c.last_sync_unix.is_some())
                     .map(|c| c.id)
                     .collect();
-                sync_flow::keep_paypal_sets_of(&logins, &**vault)?;
+                sync_flow::keep_paypal_sets_of(&fetched, &**vault)?;
             }
             vault
                 .add_bank_connection(kind, r.name.clone(), login.into())
