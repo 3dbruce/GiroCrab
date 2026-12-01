@@ -75,8 +75,11 @@ fn own_key(key: &str, connection_id: i64) -> String {
     format!("{key}.conn.{connection_id}")
 }
 
+/// Signature first: a copy cut short (and not rolled back) then leaves either part of the signature,
+/// which the sync check asks to complete, or the whole signature, which wins over a REST app. It
+/// never leaves a REST app alone that would silently replace the signature.
 fn paypal_keys() -> impl Iterator<Item = &'static str> + Clone {
-    PAYPAL_REST_KEYS.into_iter().chain(API_SIGNATURE_KEYS)
+    API_SIGNATURE_KEYS.into_iter().chain(PAYPAL_REST_KEYS)
 }
 
 /// The login's own PayPal keys that hold a value, by their global names.
@@ -613,9 +616,14 @@ mod tests {
         values: RefCell<Vec<(String, String)>>,
         /// Fails writing a non-empty value once this many writes went through.
         fail_after: Cell<Option<usize>>,
+        /// Removing a value fails too (the rollback after a failed copy).
+        fail_removal: Cell<bool>,
     }
     impl SignatureStore for FakeStore {
         fn store(&self, key: &str, value: &str) -> Result<(), String> {
+            if value.is_empty() && self.fail_removal.get() {
+                return Err("Entfernen fehlgeschlagen".into());
+            }
             if !value.is_empty()
                 && let Some(n) = self.fail_after.get()
             {
@@ -980,6 +988,27 @@ mod tests {
         store.fail_after.set(None);
         keep_paypal_sets_of(&[7], &store).unwrap();
         assert_eq!(own_keys(&stored_keys(&store, &[7]).unwrap(), 7).len(), 3);
+    }
+
+    #[test]
+    fn a_copy_cut_short_without_rollback_never_leaves_a_rest_app_alone() {
+        // whichever write fails, and the rollback with it: the login is asked or keeps the signature
+        for written in 1..5 {
+            let store = FakeStore::default();
+            for key in PAYPAL_REST_KEYS.into_iter().chain(API_SIGNATURE_KEYS) {
+                store.store(key, "default").unwrap();
+            }
+            store.fail_after.set(Some(written));
+            store.fail_removal.set(true);
+            assert!(keep_paypal_sets_of(&[7], &store).is_err());
+            let own = own_keys(&stored_keys(&store, &[7]).unwrap(), 7);
+            let signature_complete = API_SIGNATURE_KEYS
+                .iter()
+                .all(|k| own.iter().any(|o| o == k));
+            let asked =
+                needs_api_signature(&effective_keys(&stored_keys(&store, &[7]).unwrap(), 7));
+            assert!(signature_complete || asked, "{written}: {own:?}");
+        }
     }
 
     #[test]
