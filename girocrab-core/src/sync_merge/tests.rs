@@ -3173,6 +3173,289 @@ fn newer_split_set_replaces_older() {
 }
 
 #[test]
+fn unstamped_amount_conflict_keeps_each_fitting_allocation() {
+    // Unstamped amounts may differ on both sides (each import keeps its own
+    // contract), so no allocation can sum to both rows: like a bank booking's
+    // parts (#714), the incoming allocation is no candidate unless it sums to
+    // the amount the row keeps. Each side keeps its own amount with the
+    // allocation and stamp that fit it — in both merge orders (#1471). The
+    // amounts differ, so the vaults do not converge (no `each_order`).
+    for a_first in [true, false] {
+        let (a, b) = booking_pair("bk-splits-amt");
+        exec(
+            &b,
+            "UPDATE transactions SET amount_cents = -400 WHERE id = 1",
+        );
+        b.set_transaction_splits(1, vec![split(None, -300), split(None, -100)])
+            .unwrap();
+        exec(&b, "UPDATE transactions SET splits_ms = 100 WHERE id = 1");
+        a.set_transaction_splits(1, vec![split(None, -350), split(None, -150)])
+            .unwrap();
+        exec(&a, "UPDATE transactions SET splits_ms = 200 WHERE id = 1");
+        if a_first {
+            merge(&a, &b);
+            merge(&b, &a);
+        } else {
+            merge(&b, &a);
+            merge(&a, &b);
+        }
+        let check = |v: &Vault, amount: i64, stamp: i64, parts: &[&str]| {
+            let (stored, stored_stamp, sum): (i64, i64, i64) = v
+                .db()
+                .unwrap()
+                .query_row(
+                    "SELECT amount_cents, splits_ms,
+                            (SELECT IFNULL(SUM(amount_cents), 0) FROM transaction_splits
+                              WHERE transaction_id = 1)
+                     FROM transactions WHERE id = 1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .unwrap();
+            assert_eq!(
+                splits_of(v, 1),
+                parts.iter().map(|p| p.to_string()).collect::<Vec<_>>(),
+                "the allocation that fits the row's own amount stays"
+            );
+            assert_eq!(
+                (stored, stored_stamp),
+                (amount, stamp),
+                "the fitting allocation stays, stamp included"
+            );
+            assert_eq!(
+                sum, amount,
+                "the stored allocation sums to the row's own amount"
+            );
+        };
+        check(&a, -500, 200, &["-:-150", "-:-350"]);
+        check(&b, -400, 100, &["-:-100", "-:-300"]);
+    }
+}
+
+#[test]
+fn corrected_amount_to_zero_leaves_no_parts_of_the_previous_amount() {
+    // A corrected its booking to 0 (stamped) and dropped the parts, as
+    // `heal_amazon_amounts` does; B still holds the allocation of the previous
+    // amount. The clearing allocation of the correcting side is the consistent
+    // state: it is not the empty vector of a 0-€ booking that exists only
+    // through its parts, so the row ends up at 0 without parts (#1471).
+    let dir = temp_dir("bk-splits-zero");
+    let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+    shared_account(&a);
+    exec(
+        &a,
+        "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, counterparty)
+         VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+    );
+    merge(&b, &a);
+    let id = n(&b, "SELECT id FROM transactions LIMIT 1");
+    b.set_transaction_splits(id, vec![split(None, -600), split(None, -400)])
+        .unwrap();
+    // A: stamped correction to 0, parts dropped the way the heal does it (by SQL:
+    // `set_transaction_splits` refuses to clear a 0-€ booking)
+    exec(
+        &a,
+        "DELETE FROM transaction_splits WHERE transaction_id = 1;
+         UPDATE transactions SET amount_cents = 0, amount_ms = 500, splits_ms = 500 WHERE id = 1",
+    );
+    merge(&b, &a);
+    assert_eq!(
+        (
+            n(&b, "SELECT amount_cents FROM transactions LIMIT 1"),
+            n(
+                &b,
+                "SELECT IFNULL(SUM(amount_cents), 0) FROM transaction_splits"
+            ),
+        ),
+        (0, 0),
+        "0 without parts: the old allocation summed to the previous amount"
+    );
+}
+
+#[test]
+fn returning_amount_follows_the_split_stamps() {
+    // B keeps the allocation of -1000 (stamp 300) while it is offline. A
+    // corrects the amount to -2000 and back to -1000 (stamped 350) with its
+    // parts cleared at `clear` before B merges once. The parts follow their own
+    // stamps for the amount the row keeps: a fitting allocation that is the
+    // newer edit stays, a newer clear wins — in either merge order. A clear
+    // never returns over the allocation it replaced: the heal stamps its clear
+    // above the parts it drops (review #1471).
+    for (clear, keeps) in [(200, true), (400, false)] {
+        let dir = temp_dir(&format!("bk-splits-return-{clear}"));
+        let (a, b) = (open(&dir, "a.db"), open(&dir, "b.db"));
+        shared_account(&a);
+        exec(
+            &a,
+            "INSERT INTO transactions(id, account_id, external_id, booking_date, amount_cents, counterparty)
+             VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+        );
+        merge(&b, &a);
+        let id = n(&b, "SELECT id FROM transactions LIMIT 1");
+        b.set_transaction_splits(id, vec![split(None, -600), split(None, -400)])
+            .unwrap();
+        exec(
+            &b,
+            &format!("UPDATE transactions SET splits_ms = 300 WHERE id = {id}"),
+        );
+        // A: the correction away and back, both stamped, parts cleared at `clear`
+        exec(
+            &a,
+            &format!(
+                "UPDATE transactions SET amount_cents = -2000, amount_ms = 250, splits_ms = {clear}
+                 WHERE id = 1"
+            ),
+        );
+        exec(
+            &a,
+            "UPDATE transactions SET amount_cents = -1000, amount_ms = 350 WHERE id = 1",
+        );
+        merge(&b, &a);
+        merge(&a, &b);
+        let expected: Vec<String> = if keeps {
+            ["-:-400", "-:-600"].iter().map(|p| p.to_string()).collect()
+        } else {
+            Vec::new()
+        };
+        assert_eq!(splits_of(&a, 1), expected, "clear at {clear}");
+        assert_eq!(splits_of(&b, id), expected, "clear at {clear}");
+        for v in [&a, &b] {
+            assert_eq!(
+                n(v, "SELECT amount_ms FROM transactions LIMIT 1"),
+                350,
+                "the correction's stamp travels"
+            );
+        }
+    }
+}
+
+#[test]
+fn rejected_allocation_does_not_become_a_higher_clear() {
+    // Three peers (#1471): A corrected the amount to -2000 (stamp 200)
+    // and holds the explicit clear at 200, B still has the unstamped old
+    // -1000 amount with its fitting allocation at 300, C re-allocated to
+    // the corrected amount at 250. Whatever the delivery order, C's
+    // fitting allocation must survive — B's rejected allocation must not
+    // turn into a synthetic clear above it.
+    for order in [0, 1] {
+        let dir = temp_dir("bk-splits-3p");
+        let (a, b, c) = (open(&dir, "a.db"), open(&dir, "b.db"), open(&dir, "c.db"));
+        for v in [&a, &b, &c] {
+            shared_account(v);
+            exec(
+                v,
+                "INSERT INTO transactions(id, account_id, external_id, booking_date,
+                     amount_cents, counterparty)
+                 VALUES (1, 1, 'e1', '2026-01-01', -2000, 'Shop')",
+            );
+        }
+        // A: corrected amount + explicit clear
+        exec(&a, "UPDATE transactions SET amount_ms = 200 WHERE id = 1");
+        a.set_transaction_splits(1, vec![]).unwrap();
+        exec(&a, "UPDATE transactions SET splits_ms = 200 WHERE id = 1");
+        // B: unstamped old amount with its fitting allocation
+        exec(
+            &b,
+            "UPDATE transactions SET amount_cents = -1000 WHERE id = 1",
+        );
+        b.set_transaction_splits(1, vec![split(None, -600), split(None, -400)])
+            .unwrap();
+        exec(&b, "UPDATE transactions SET splits_ms = 300 WHERE id = 1");
+        // C: re-allocated to the corrected amount
+        c.set_transaction_splits(1, vec![split(None, -1200), split(None, -800)])
+            .unwrap();
+        exec(
+            &c,
+            "UPDATE transactions SET amount_ms = 200, splits_ms = 250 WHERE id = 1",
+        );
+
+        if order == 0 {
+            merge(&a, &b);
+        } else {
+            merge(&b, &a);
+        }
+        both_ways(&a, &c);
+        both_ways(&a, &b);
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                splits_of(v, 1),
+                ["-:-1200", "-:-800"],
+                "C's fitting allocation survives (order {order})"
+            );
+        }
+        // an ordinary newer explicit clear still wins
+        b.set_transaction_splits(1, vec![]).unwrap();
+        exec(&b, "UPDATE transactions SET splits_ms = 400 WHERE id = 1");
+        both_ways(&a, &b);
+        both_ways(&a, &c);
+        for v in [&a, &b, &c] {
+            assert!(
+                splits_of(v, 1).is_empty(),
+                "the newer clear wins (order {order})"
+            );
+        }
+    }
+}
+
+#[test]
+fn double_rejection_keeps_a_fitting_allocation() {
+    // Two peers hold allocations of a superseded amount while a third
+    // re-allocated to the final one with a stamp older than the
+    // correction (#1471): a rejection carries no clock, so its clear
+    // must not outrank that fitting allocation — whatever the delivery
+    // order.
+    for order in [0, 1] {
+        let dir = temp_dir("bk-splits-2rej");
+        let (a, b, c) = (open(&dir, "a.db"), open(&dir, "b.db"), open(&dir, "c.db"));
+        for v in [&a, &b, &c] {
+            shared_account(v);
+            exec(
+                v,
+                "INSERT INTO transactions(id, account_id, external_id, booking_date,
+                     amount_cents, counterparty)
+                 VALUES (1, 1, 'e1', '2026-01-01', -1000, 'Shop')",
+            );
+        }
+        // A and B allocate the original -1000 amount…
+        a.set_transaction_splits(1, vec![split(None, -600), split(None, -400)])
+            .unwrap();
+        b.set_transaction_splits(1, vec![split(None, -550), split(None, -450)])
+            .unwrap();
+        // …then a correction to -2000 supersedes it on every peer
+        for v in [&a, &b, &c] {
+            exec(
+                v,
+                "UPDATE transactions SET amount_cents = -2000, amount_ms = 500 WHERE id = 1",
+            );
+        }
+        exec(&a, "UPDATE transactions SET splits_ms = 400 WHERE id = 1");
+        exec(&b, "UPDATE transactions SET splits_ms = 300 WHERE id = 1");
+        // C re-allocates the corrected amount, stamped before the
+        // correction's own stamp
+        c.set_transaction_splits(1, vec![split(None, -1200), split(None, -800)])
+            .unwrap();
+        exec(&c, "UPDATE transactions SET splits_ms = 450 WHERE id = 1");
+
+        if order == 0 {
+            // the rejected pair meets first: their clear must stay below
+            // C's older fitting allocation
+            merge(&a, &b);
+            both_ways(&a, &c);
+        } else {
+            both_ways(&a, &c);
+        }
+        both_ways(&a, &b);
+        for v in [&a, &b, &c] {
+            assert_eq!(
+                splits_of(v, 1),
+                ["-:-1200", "-:-800"],
+                "the fitting allocation survives (order {order})"
+            );
+        }
+    }
+}
+
+#[test]
 fn deleted_booking_stays_deleted() {
     each_order(
         "bk-deleted",

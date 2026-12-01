@@ -184,6 +184,8 @@ fn default_name_en(de: &str) -> Option<&'static str> {
         "Depots & ETFs" => "Portfolios & ETFs",
         "Darlehen & Kredite" => "Loans",
         "Bausparen" => "Building savings",
+        "Bestellkonten" => "Order accounts",
+        "Bestellungen" => "Orders",
         "Importierte Konten" => "Imported accounts",
         // Starter categories.
         "Einnahmen" => "Income",
