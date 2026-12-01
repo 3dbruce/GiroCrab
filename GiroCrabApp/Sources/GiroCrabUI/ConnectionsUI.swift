@@ -160,6 +160,10 @@ struct ConnectionEditSheet: View {
     private static let ebIDKey = "enablebanking.application_id"
     private static let ebPemKey = "enablebanking.private_key_pem"
     private func isEBAppKey(_ key: String) -> Bool { key == Self.ebIDKey || key == Self.ebPemKey }
+    /// PayPal REST app / API signature: shown and saved for this login only (#1846).
+    private func isPayPalKey(_ key: String) -> Bool {
+        connection.connector == .payPal && AppModel.payPalCredentialKeys.contains(key)
+    }
     @State private var values: [String: String] = [:]
     /// Enable Banking application of this login as loaded (#824): saved per login, only when changed.
     @State private var loadedEBApp: (id: String, pem: String) = ("", "")
@@ -794,7 +798,8 @@ struct ConnectionEditSheet: View {
             if revealed.contains(key) {
                 revealed.remove(key)
             } else {
-                if (values[key] ?? "").isEmpty {
+                // PayPal fields hold this login's set already; the default must not slip in (#1846)
+                if (values[key] ?? "").isEmpty, !isPayPalKey(key) {
                     values[key] = key == Self.ebPemKey ? model.connectionEnableBankingKey(connection.id) : model.revealSetting(key)
                 }
                 revealed.insert(key)
@@ -938,7 +943,10 @@ struct ConnectionEditSheet: View {
             values[Self.ebIDKey] = id
             values[Self.ebPemKey] = pem
         }
-        for key in keys + advancedKeys + postboxKeys where !isEBAppKey(key) {
+        if connection.connector == .payPal {
+            for (key, value) in model.payPalCredentials(connection.id) { values[key] = value }
+        }
+        for key in keys + advancedKeys + postboxKeys where !isEBAppKey(key) && !isPayPalKey(key) {
             let e = model.settingEntry(key)
             if e?.isSecret == true {
                 values[key] = model.revealSetting(key)
@@ -951,7 +959,11 @@ struct ConnectionEditSheet: View {
     }
 
     private func saveSettings(_ keys: [String]) {
-        for key in keys where !isEBAppKey(key) {
+        if keys.contains(where: isPayPalKey),
+           AppModel.payPalCredentialKeys.contains(where: { (values[$0] ?? "") != (initialValues[$0] ?? "") }) {
+            model.savePayPalCredentials(values, for: connection.id)
+        }
+        for key in keys where !isEBAppKey(key) && !isPayPalKey(key) {
             let v = values[key] ?? ""
             let current = (model.settingEntry(key)?.isSecret ?? false) ? model.revealSetting(key) : (model.settingEntry(key)?.value ?? "")
             if v != current {
