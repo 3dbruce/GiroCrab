@@ -40,6 +40,17 @@ class AppViewModelHandleTest {
             closed = true
             if ("close" in failOn) throw IllegalStateException("handle already gone")
         }
+
+        // Rules are not part of these tests; a fake that silently "saved" one would make a broken
+        // wiring look fine, so every rule call fails loudly here.
+        override fun saveRule(rule: uniffi.girocrab_core.Rule): Long = notWired("saveRule")
+        override fun deleteRule(ruleId: Long) = notWired("deleteRule")
+        override fun applyRules(onlyUncategorized: Boolean): Int = notWired("applyRules")
+        override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int = notWired("applyRule")
+        override fun previewRule(rule: uniffi.girocrab_core.Rule, limit: Int): List<uniffi.girocrab_core.Booking> =
+            notWired("previewRule")
+
+        private fun notWired(member: String): Nothing = throw UnsupportedOperationException(member)
     }
 
     @Test

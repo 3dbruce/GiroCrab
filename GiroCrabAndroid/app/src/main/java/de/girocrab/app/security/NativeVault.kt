@@ -65,6 +65,31 @@ interface OwnVault : AutoCloseable {
      * the database was busy — the caller must not copy the file after a silent failure.
      */
     fun checkpoint()
+
+    // ---- Regeln (#1880, Teil 2) ----
+    //
+    // Signaturen wie im Kern (`vault/rules.rs`), Typen wie im Kern: die App hält eine Regel als
+    // `CoreRule`, genau wie der Apple-Client (dort ist `Rule` der Kerntyp). Damit entfällt der
+    // Kotlin-Nachbau des Matchers samt seiner Abweichungen.
+
+    /** Legt eine Regel an (`id == 0`) oder ändert sie und gibt ihre Id zurück (`Vault::save_rule`). */
+    fun saveRule(rule: CoreRule): Long
+
+    /** Löscht eine Regel und nimmt ihre Kategorisierung zurück (`Vault::delete_rule`). */
+    fun deleteRule(ruleId: Long)
+
+    /**
+     * Wendet alle Regeln an. `onlyUncategorized = false` bewertet auch Buchungen neu, die eine Regel
+     * vorher gesetzt hat — nie eine manuell gesetzte Kategorie. Gibt die Zahl der geänderten
+     * Buchungen zurück (`Vault::apply_rules`).
+     */
+    fun applyRules(onlyUncategorized: Boolean): Int
+
+    /** Wendet genau eine Regel an — die Aktion aus dem Regel-Editor (#759, `Vault::apply_rule`). */
+    fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int
+
+    /** Bis zu [limit] der neuesten Buchungen, die die (noch ungespeicherte) Regel trifft. */
+    fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking>
 }
 
 /**
@@ -249,6 +274,40 @@ class NativeVaultOpener {
         /** `Vault::checkpoint` — a busy checkpoint comes back as a `CoreError` and is rethrown. */
         override fun checkpoint() {
             callNoArgs("checkpoint")
+        }
+
+        override fun saveRule(rule: CoreRule): Long {
+            val raw = callWith("saveRule", rule)
+            return (raw as? Number)?.toLong()
+                ?: throw IllegalStateException("saveRule did not return an id")
+        }
+
+        override fun deleteRule(ruleId: Long) {
+            callWith("deleteRule", ruleId)
+        }
+
+        override fun applyRules(onlyUncategorized: Boolean): Int =
+            count(callWith("applyRules", onlyUncategorized), "applyRules")
+
+        override fun applyRule(ruleId: Long, onlyUncategorized: Boolean): Int =
+            count(callWith("applyRule", ruleId, onlyUncategorized), "applyRule")
+
+        @Suppress("UNCHECKED_CAST")
+        override fun previewRule(rule: CoreRule, limit: Int): List<CoreBooking> =
+            // `limit` is an `Int` on purpose: a `u32` parameter turns the JVM method into a mangled
+            // `previewRule-<hash>` with a plain `int`, and reflection refuses a boxed `UInt`.
+            callWith("previewRule", rule, limit) as? List<CoreBooking>
+                ?: throw IllegalStateException("previewRule did not return a list")
+
+        /**
+         * The core returns `u32`; on the JVM that is a mangled method with a plain `int` return, so
+         * the value arrives as an `Integer`. The `UInt` branch stays as a guard in case a binding
+         * generation boxes it — without it such a result would look like "no count at all".
+         */
+        private fun count(raw: Any?, function: String): Int = when (raw) {
+            is UInt -> raw.toInt()
+            is Number -> raw.toInt()
+            else -> throw IllegalStateException("$function did not return a count")
         }
 
         private fun callNoArgs(name: String): Any? = callWith(name)
