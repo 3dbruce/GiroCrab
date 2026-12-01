@@ -1492,6 +1492,8 @@ pub(crate) fn store_fetch(
             }
         }
         // Credit cards without a connector balance: derive the open amount.
+        // Remembered so the hold cleanup below can follow up on rows it removes.
+        let mut derived_cards: HashSet<i64> = HashSet::new();
         if !data.adjust_balances {
             for acc in data.accounts.iter().filter(|a| {
                 a.balance_cents == 0
@@ -1520,6 +1522,7 @@ pub(crate) fn store_fetch(
                         "UPDATE accounts SET balance_cents = ?1 WHERE id = ?2",
                         params![open, id],
                     )?;
+                    derived_cards.insert(id);
                 }
             }
         }
@@ -1879,6 +1882,7 @@ pub(crate) fn store_fetch(
             let none = HashSet::new();
             let like = format!("{}%", prefix.replace('%', "").replace('_', "\\_"));
             for (account_ref, acc_id) in &account_ids {
+                // this account's list is not complete: its holds stay (#2155)
                 if data.holds_incomplete.contains(account_ref) {
                     continue;
                 }
@@ -1892,9 +1896,11 @@ pub(crate) fn store_fetch(
                         q.query_map(params![acc_id, like], |r| Ok((r.get(0)?, r.get(1)?)))?;
                     rows.collect::<Result<_, _>>()?
                 };
+                let mut removed = false;
                 for (row_id, ext) in stale {
                     if !current.contains(ext.as_str()) {
                         crate::sync_merge::soft_delete_booking(&tx, row_id)?;
+                        removed = true;
                     }
                 }
                 // FinTS card holds stored as bookings by older versions (#2113): the
@@ -1911,7 +1917,12 @@ pub(crate) fn store_fetch(
                         .collect();
                     let ids: HashSet<&str> =
                         reported.iter().map(|t| t.external_id.as_str()).collect();
-                    let from = reported.iter().map(|t| t.booking_date.as_str()).min();
+                    // from the first day the request covered, else the earliest reported day
+                    let from = data
+                        .holds_since
+                        .get(account_ref)
+                        .map(String::as_str)
+                        .or_else(|| reported.iter().map(|t| t.booking_date.as_str()).min());
                     let legacy: Vec<(i64, String)> = match from {
                         None => Vec::new(),
                         Some(from) => {
@@ -1933,7 +1944,16 @@ pub(crate) fn store_fetch(
                         .map(|(id, _)| id);
                     for row_id in legacy {
                         crate::sync_merge::soft_delete_booking(&tx, row_id)?;
+                        removed = true;
                     }
+                }
+                // a card balance derived above still counted the removed rows (#2155)
+                if removed && derived_cards.contains(acc_id) {
+                    let open = card_open_balance(&tx, *acc_id)?.unwrap_or(0);
+                    tx.execute(
+                        "UPDATE accounts SET balance_cents = ?1 WHERE id = ?2",
+                        params![open, acc_id],
+                    )?;
                 }
             }
         }

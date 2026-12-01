@@ -774,13 +774,22 @@ impl BankConnector for FinTsConnector {
                     .await
                 {
                     Ok((t, bal, all_read)) => {
-                        // card holds ("Vorgemerkt", #2113) share the FinTS hold list;
-                        // a booking group it could not read may be one of them
+                        // card holds ("Vorgemerkt", #2113) share the FinTS hold list; an
+                        // incomplete card list keeps only the card's holds (#2155)
                         holds_listed = true;
-                        holds_complete &= all_read;
-                        if std::mem::take(&mut self.truncated_statements) {
-                            holds_complete = false;
+                        let truncated = std::mem::take(&mut self.truncated_statements);
+                        if truncated {
                             errors.push(statements::truncated_warning(label));
+                        }
+                        if all_read && !truncated {
+                            // an empty list proves no day: a reply without card data
+                            // would otherwise retire every old hold since the start
+                            let since = self.card_since(ctx);
+                            if !since.is_empty() && !t.is_empty() {
+                                result.holds_since.insert(label.clone(), since);
+                            }
+                        } else {
+                            result.holds_incomplete.push(label.clone());
                         }
                         txs = t;
                         if let Some(b) = bal {
@@ -795,8 +804,8 @@ impl BankConnector for FinTsConnector {
                         ok_any = true;
                     }
                     Err(e) => {
-                        // the stored holds of this login stay as they are
-                        holds_complete = false;
+                        // the card's stored holds stay as they are (#2155)
+                        result.holds_incomplete.push(label.clone());
                         errors.push(trf(
                             "{0}: Kartenumsätze ({1}) – {2}",
                             &[&label, &card_tx, &e],

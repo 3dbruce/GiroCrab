@@ -315,6 +315,15 @@ impl FinTsConnector {
         b.build()
     }
 
+    /// First day (ISO) a card request asks for; empty when the bank takes no period.
+    pub(super) fn card_since(&self, ctx: &ConnectContext) -> String {
+        if self.st.kku_no_date_range {
+            return String::new();
+        }
+        // Never ask for more than the bank keeps: an older start date is an error.
+        stored_since(&ctx.since, &today(), self.st.kku_storage_days)
+    }
+
     /// HKKKU / DKKKU (`tx`): bookings and balance of a credit card account, all pages, and
     /// whether the list is complete (every booking group read, no partial reply).
     pub(super) async fn statements_card(
@@ -328,12 +337,11 @@ impl FinTsConnector {
         let v = self.version(tx);
         // HIKKU / DIKKU
         let reply_id = format!("{}I{}", &tx[..1], &tx[2..]);
-        let (from, to) = if self.st.kku_no_date_range {
-            (String::new(), String::new())
+        let from = self.card_since(ctx).replace('-', "");
+        let to = if self.st.kku_no_date_range {
+            String::new()
         } else {
-            // Never ask for more than the bank keeps: an older start date is an error.
-            let since = stored_since(ctx.since_for(label), &today(), self.st.kku_storage_days);
-            (since.replace('-', ""), today().replace('-', ""))
+            today().replace('-', "")
         };
         let mut touchdown: Option<String> = None;
         let mut txs = Vec::new();
