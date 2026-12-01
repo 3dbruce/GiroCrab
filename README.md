@@ -51,6 +51,14 @@ zu Ihren Banken per **FinTS 3.0 / HBCI** und **PSD2 (Enable Banking)** – ohne 
 
 GiroCrab ist eine freie, quelloffene Banking-App (GPLv3) für macOS, Linux (Qt 6 / QML) und – derzeit als Beta über TestFlight – für iPhone und iPad. Alle Daten liegen verschlüsselt auf deinem Gerät. GiroCrab ist ein junges Community-Projekt: Die Bankenabdeckung wächst noch (siehe Bank-Tabelle), und PSD2-Zugänge laufen über einen eigenen, kostenlosen Enable-Banking-Zugang.
 
+### ✨ Neu in v0.9.1
+
+- 🏦 **Neue Konnektoren, Advanzia-PDFs & Sachwerte (#1977, #2066, #2231, #2237):** Neuer Konnektor für die **Ayvens Bank** (ehem. LeasePlan Bank), automatischer & manueller **PDF-Kontoauszugsabruf für Advanzia** (macOS & Linux), optionale **Depot-Logos** für ETFs, Fonds & Aktien (macOS) sowie Sachwerte für **Silber, Platin und Palladium**.
+- 🛒 **Bestellkonten, Abos & Dubletten (#1471, #1872, #2045, #1498, #2121, #1086):** Eigene Kontoart „Bestellkonto“ mit Nachweiskacheln ohne Doppelzählung in den Gesamtsummen, **Abos & Verträge** mit Vertragsfeldern und Umbenennen, Werkzeug zum Finden und Zusammenführen möglicher **Doppelbuchungen** (inkl. MT940/CAMT-Wechsel), durchgängige **Kategorie-Rollen** (#2207, #2210, #2218, #2227, #2238) sowie Core-Basis zum Verlinken von Belegen.
+- 🔧 **FinTS, Sync & Import-Korrekturen (#2165, #2223, #2217, #2175, #2204, #2006, #2203, #2239, #2173):** FinTS-Umsätze je Konto ab eigenem Starttermin und kontoweiser Abgleich von Karten-Vormerkungen, erweiterte Dauerauftrag-Rhythmen, Sync für Kontoart/Eigentümer/Kreditbetrag und kollidierende Depot-Beobachtungen, sichere Zielwahl und Namensprüfung beim Datenbank-/CSV-Import sowie AirPlus-Import-Protokollierung.
+- ⚡ **Performance & UI auf macOS/iOS (#2145, #1739, #2233, #2046, #2161):** Hintergrund-Reload nach jedem Abruf ohne Blockieren des Haupt-Threads, eigener Abrufzeitpunkt im Kontostand-Kopf nach Einzelabruf, bessere Lesbarkeit bei großer Schrift (Kontoübersicht & Neue Umsätze) sowie Mindestversion **macOS 15 / iOS 18**.
+- 🐧 **Linux, Windows, Android & SBOM (#2143, #2144, #2208, #2182, #2151, #2209, #2235, #2240, #2234, #2213, #2193, #2184, #2198):** Seitenweises Nachladen & flüssiges Scrollen der Buchungsliste, schnellere Einstellungen, Union-Investment-Anmeldung und abgesichertes Drucken unter Linux; offenes Tresor-Handle & Dezimalpunkt-Fix (`12.50` → `12,50 €`) auf Android; ausführlicheres Windows-Protokoll sowie automatische **CycloneDX-SBOM** am Release.
+
 ### ✨ Neu in v0.9.0
 
 - **Import stabilisiert:** Eigene Kategorien und Regeln bleiben beim Datenbank-Import erhalten (`#1992`), namenlose Buchungen gleichen Betrags am selben Tag gehen beim Import von CSV-Umsatzexporten (Prüfung auf bereits vorhandene Buchungen) nicht mehr verloren (`#1995`).
@@ -348,6 +356,14 @@ recognition, savings-plan view, loan repayment progress and direct connections t
 ### Who is GiroCrab for?
 
 GiroCrab is a free, open-source banking app (GPLv3) for macOS, Linux (Qt 6 / QML) and – currently in beta via TestFlight – for iPhone and iPad. All data stays encrypted on your device. GiroCrab is a young community project: bank coverage is still growing (see the bank table), and PSD2 access works through your own free Enable Banking account.
+
+### ✨ What's new in v0.9.1
+
+- 🏦 **New Connectors, Advanzia PDFs & Precious Metals (#1977, #2066, #2231, #2237):** New connector for **Ayvens Bank** (formerly LeasePlan Bank), automatic & on-demand **Advanzia PDF statements** (macOS & Linux), optional **portfolio position logos** for ETFs, funds & stocks (macOS), and tangible-asset support for **silver, platinum, and palladium**.
+- 🛒 **Order Accounts, Subscriptions & Duplicates (#1471, #1872, #2045, #1498, #2121, #1086):** Dedicated “Order” account type with evidence tiles excluded from overall totals, **Subscriptions & Contracts** with contract fields and renaming, tool to detect and merge **duplicate bookings** (incl. MT940/CAMT transitions), end-to-end **category roles** (#2207, #2210, #2218, #2227, #2238), and core support for linking external documents.
+- 🔧 **FinTS, Sync & Import Fixes (#2165, #2223, #2217, #2175, #2204, #2006, #2203, #2239, #2173):** Per-account FinTS start dates and card-hold reconciliation, extended standing-order intervals, cross-device sync for account type/owner/loan principal and conflicting depot observations, safer target selection and name checks on database/CSV imports, plus AirPlus import logging.
+- ⚡ **Performance & UI on macOS/iOS (#2145, #1739, #2233, #2046, #2161):** Background reload after every fetch without blocking the main thread, per-account fetch timestamp in the balance header, improved large-text accessibility (account header & new transactions), and minimum version bumped to **macOS 15 / iOS 18**.
+- 🐧 **Linux, Windows, Android & SBOM (#2143, #2144, #2208, #2182, #2151, #2209, #2235, #2240, #2234, #2213, #2193, #2184, #2198):** Paged booking list & smooth scrolling, faster Settings, Union Investment login fix, and hardened printing/privacy checks on Linux; persistent unlocked vault handle & decimal-point transfer fix (`12.50` → `€12.50`) on Android; richer Windows fetch logs; and automated **CycloneDX SBOM** release assets.
 
 ### ✨ What's new in v0.9.0
 
