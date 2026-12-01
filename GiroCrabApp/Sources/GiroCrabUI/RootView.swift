@@ -380,6 +380,7 @@ struct LockView: View {
             VStack(spacing: 14) {
                 if let error {
                     Text(error).appFont(.callout).foregroundStyle(Theme.charge).multilineTextAlignment(.center)
+                        .textSelection(.enabled)
                 }
                 if waitingLong && model.vaultState == .unlocking {
                     Label(waitingHint, systemImage: "exclamationmark.bubble")
@@ -425,8 +426,10 @@ struct LockView: View {
             MacHeroIcon(phase: crabPhase)
                 .padding(.bottom, -22)
             Text("GiroCrab ist gesperrt")
+                .textSelection(.enabled)
                 .appFont(.title, weight: .bold)
             Text("Ihre Buchungen liegen in einem verschlüsselten Tresor.\nDer Schlüssel verlässt nie den Schlüsselbund dieses Geräts.")
+                .textSelection(.enabled)
                 .appFont(.body)
                 .multilineTextAlignment(.center)
                 .foregroundStyle(Theme.secondary)
