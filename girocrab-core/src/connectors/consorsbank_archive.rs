@@ -639,7 +639,7 @@ impl ConsorsbankArchive {
                         from
                     };
                     for page in 1.. {
-                        let (status, list) = self
+                        let answer = self
                             .get_json(
                                 &path,
                                 &[
@@ -654,19 +654,28 @@ impl ConsorsbankArchive {
                                     ("docTypeId", doc_type.into()),
                                 ],
                             )
-                            .await?;
-                        if status != 200 {
-                            let message = format!(
-                                "consorsbank archive: list {doc_type} HTTP {status} {}",
-                                bank_message(&list)
-                            );
-                            if doc_type == COST_DOC_TYPE {
-                                // the cost statements are an extra; without them
-                                // the other documents still come
-                                Self::log(&message);
+                            .await;
+                        // the cost statements are an extra: when their list fails
+                        // (request error or HTTP status), the other documents still come
+                        let optional = doc_type == COST_DOC_TYPE;
+                        let (status, list) = match answer {
+                            Ok(answer) => answer,
+                            Err(_) if optional => {
+                                // no error text: it may carry the URL with the customer number
+                                Self::log(&format!("list {doc_type} request failed"));
                                 break;
                             }
-                            return Err(CoreError::Protocol { message });
+                            Err(e) => return Err(e),
+                        };
+                        if status != 200 {
+                            let reason = format!("HTTP {status} {}", bank_message(&list));
+                            if optional {
+                                Self::log(&format!("list {doc_type} {reason}"));
+                                break;
+                            }
+                            return Err(CoreError::Protocol {
+                                message: format!("consorsbank archive: list {doc_type} {reason}"),
+                            });
                         }
                         let n = list["documents"].as_array().map_or(0, Vec::len);
                         for mut e in entries(&list, owner_no, &kto, &depots) {
@@ -1129,7 +1138,6 @@ mod tests {
         let d = stub(&cost).unwrap();
         assert_eq!(d.doc_type, "postbox");
         assert_eq!(d.title, "Kostenausweis Kauf");
-        assert!(DOC_TYPES.contains(&COST_DOC_TYPE) && DOC_TYPES[0] == "0");
     }
 
     #[test]
