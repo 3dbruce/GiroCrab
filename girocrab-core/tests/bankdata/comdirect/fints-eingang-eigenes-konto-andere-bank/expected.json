@@ -1,0 +1,65 @@
+{
+  "after_fetch": [
+    {
+      "accounts": [
+        {
+          "name": "Girokonto",
+          "kind": "checking",
+          "balance_cents": 100520
+        },
+        {
+          "name": "Verrechnungskonto",
+          "kind": "checking",
+          "balance_cents": 14156
+        }
+      ],
+      "bookings": [
+        {
+          "account": "Girokonto",
+          "external_id": "camt:9Q4D86IO6FYT6RW0/5217",
+          "booking_date": "2026-06-19",
+          "value_date": "2026-06-19",
+          "amount_cents": 45257,
+          "counterparty": "LO. TEV GEBIBUVIF",
+          "purpose": "Tebegoli End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Girokonto",
+          "external_id": "camt:2C5F98E73KYY7LW8/7188",
+          "booking_date": "2026-07-20",
+          "value_date": "2026-07-20",
+          "amount_cents": 45257,
+          "counterparty": "LO. TEV GEBIBUVIF",
+          "purpose": "Tebegoli End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        },
+        {
+          "account": "Verrechnungskonto",
+          "external_id": "camt:4G2A13TZ8UVV847R/9508",
+          "booking_date": "2025-11-06",
+          "value_date": "2025-11-06",
+          "amount_cents": 34813,
+          "counterparty": "LO. TEV GEBIBUVIF",
+          "purpose": "Ruratevok End-to-End-Ref.: nicht angegeben",
+          "purpose_code": "",
+          "category": "",
+          "flow": "Income",
+          "transfer_reason": "",
+          "is_salary": false,
+          "is_pending": false
+        }
+      ]
+    }
+  ]
+}
