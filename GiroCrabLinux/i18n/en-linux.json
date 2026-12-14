@@ -337,6 +337,7 @@
   "Buchungen werden geladen …": "Loading transactions…",
   "noch ca. %1 von %2 Trades": "about %1 of %2 trades left",
   "Verlängerung": "Renewal",
+  "Die Position konnte nicht gelesen werden.": "The position could not be read.",
   "Reihenfolge mit „Nach oben“ und „Nach unten“ ändern, die Ebene über „Übergeordnete Kategorie“.": "Change the order with “Move Up” and “Move Down”, the level under “Parent Category”.",
   "12 Monate bis %1, aus den Wertpapierumsätzen der Depots.": "12 months up to %1, from the depots' securities transactions.",
   "Die Ansicht zeigt bis dahin den heutigen Stand.": "Until then, the view shows today's figures.",
