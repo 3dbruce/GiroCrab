@@ -3944,6 +3944,36 @@ mod own_transfer_tests {
         );
     }
 
+    /// comdirect books the tax on the advance lump sum with neither counterparty nor booking
+    /// text (#3088): it belongs to the investment. A distribution from the same fund stays
+    /// income.
+    #[test]
+    fn comdirect_advance_lump_sum_tax_is_an_investment() {
+        let (_d, v, ids) = vault_with(&[
+            (
+                "",
+                -12_34,
+                "Steuerbelastung auf Vorabpauschale gem. § 18 InvStG Depotbestand: 10,000 \
+                 MUSTERF.MSCI WORLD U.ETF A0B1C2 EUR 12,34",
+                None,
+            ),
+            (
+                "",
+                56_78,
+                "ERTRAEGNISGUTSCHRIFT VOM 15.01.26 DEPOTBESTAND: 10,000 \
+                 MUSTERF.MSCI WORLD U.ETF A0B1C2 USD 6,000000",
+                None,
+            ),
+        ]);
+        // comdirect names no IBAN; the helper's own one would read as a transfer.
+        v.db()
+            .unwrap()
+            .execute("UPDATE transactions SET counterparty_iban = ''", [])
+            .unwrap();
+        assert_eq!(flow_of(&v, ids[0]), FlowKind::Investment);
+        assert_eq!(flow_of(&v, ids[1]), FlowKind::Income);
+    }
+
     /// "Kreditkartenabrechnung" is a transfer for a different reason than "Umbuchung": the
     /// settled card. The variants stay apart so the UI can say which one it is.
     #[test]
