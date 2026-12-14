@@ -7674,6 +7674,16 @@
         }
       }
     },
+    "Ausgewähltes Konto abrufen" : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Fetch selected account"
+          }
+        }
+      }
+    },
     "Ausgänge" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -19231,6 +19241,16 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "No securities activities are stored for this depot. Not every bank provides them – that does not mean there were no trades, distributions or costs."
+          }
+        }
+      }
+    },
+    "Für dieses Konto ist kein Einzelabruf möglich." : {
+      "localizations" : {
+        "en" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "This account cannot be fetched individually."
           }
         }
       }
