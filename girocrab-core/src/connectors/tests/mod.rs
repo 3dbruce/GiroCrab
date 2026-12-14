@@ -3928,6 +3928,7 @@ fn amazon_accounts_start_outside_the_totals_only_on_creation() {
 
 mod account_selection;
 mod bank_name;
+mod bankdata;
 mod banking_gate;
 mod batch_transfer;
 mod body_limit;
