@@ -100,6 +100,7 @@ fn report(rows: Vec<PrintReportRow>) -> PrintReportData {
                 balance_date: "2025-03-31".into(),
                 currency: "EUR".into(),
                 owner: String::new(),
+                ..Default::default()
             },
             PrintReportAccount {
                 id: 20,
@@ -109,6 +110,7 @@ fn report(rows: Vec<PrintReportRow>) -> PrintReportData {
                 balance_date: "2025-03-31".into(),
                 currency: "EUR".into(),
                 owner: String::new(),
+                ..Default::default()
             },
         ],
         generated_date: "2026-11-11".into(),
