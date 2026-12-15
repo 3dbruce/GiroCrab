@@ -2302,6 +2302,7 @@ vault_methods! {
     delete_bank_connection(connection_id) delete_account(account_id)
     update_bank_connection(connection_id, display_name, login_name)
     set_connection_pin(connection_id, pin) connection_status(connection_id)
+    export_connection_capabilities(connection_id)
     // whether „Aktualisieren“ can fetch the selected account on its own (#3116)
     account_has_scoped_sync(account_id, connection_id)
     clear_connection_session(connection_id) set_connection_session(connection_id, cookies)
@@ -3118,6 +3119,20 @@ mod tests {
         let id = fints["id"].clone();
         assert_eq!(
             call_ok("fints_tan_functions", json!({ "connection_id": id })),
+            json!([{ "code": "946", "name": "SecureGo plus" }])
+        );
+        // An unseeded FinTS login without a cached BPD offers no TAN methods.
+        let unseeded = call_ok(
+            "add_bank_connection",
+            json!({
+                "connector": "FinTsGeneric",
+                "display_name": "Unseeded FinTS",
+                "login_name": "demo-unseeded",
+                "bank_code": "10010010"
+            }),
+        );
+        assert_eq!(
+            call_ok("fints_tan_functions", json!({ "connection_id": unseeded })),
             json!([])
         );
         let unknown: Value = serde_json::from_str(&call_json(
